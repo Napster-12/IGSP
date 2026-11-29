@@ -618,6 +618,26 @@ class EmailTemplate(DB.Model):
     updated_by = DB.Column(DB.String(120), nullable=False, default="")
 
 
+class MassCommunication(DB.Model):
+    """One message a procurement admin sent to a chosen group of suppliers (see /admin/communications)."""
+    __tablename__ = "mass_communications"
+
+    id = DB.Column(DB.Integer, primary_key=True)
+    created_at = DB.Column(DB.DateTime, default=utcnow, nullable=False, index=True)
+    admin_id = DB.Column(DB.Integer, DB.ForeignKey("admins.id"), nullable=True)
+    sender_name = DB.Column(DB.String(150), nullable=False, default="")
+    sender_email = DB.Column(DB.String(120), nullable=False, default="")
+    # Comma-separated COMMUNICATION_AUDIENCES keys, e.g. "approved,on_file".
+    audiences = DB.Column(DB.String(100), nullable=False, default="")
+    subject = DB.Column(DB.String(200), nullable=False)
+    body = DB.Column(DB.Text, nullable=False)
+    recipient_count = DB.Column(DB.Integer, nullable=False, default=0)
+
+    @property
+    def audience_labels(self):
+        return [COMMUNICATION_AUDIENCES[key][0] for key in self.audiences.split(",") if key in COMMUNICATION_AUDIENCES]
+
+
 class User(DB.Model):
     __tablename__ = "users"
 
@@ -683,9 +703,9 @@ ADMIN_ROLES = {
     "ict": "ICT Admin",
 }
 ROLE_SECTIONS = {
-    "super": {"dashboard", "applications", "suppliers", "catalogue", "reports"},
+    "super": {"dashboard", "applications", "suppliers", "catalogue", "reports", "communications"},
     "applications": {"applications", "suppliers"},
-    "reports": {"reports"},
+    "reports": {"reports", "communications"},
     # Everything except the dashboard, plus the ICT tools (user audit, email templates, deleting records).
     "ict": {"applications", "suppliers", "catalogue", "reports", "ict"},
 }
@@ -719,6 +739,7 @@ SECTION_HOMES = [
     ("suppliers", "admin_suppliers"),
     ("catalogue", "admin_catalogue"),
     ("reports", "admin_reports"),
+    ("communications", "admin_communications"),
     ("ict", "admin_user_audit"),
 ]
 
@@ -1399,6 +1420,7 @@ AUDIT_ACTIONS = {
     "email_template_reset": "Email template reset to default",
     "report_exported": "Report exported",
     "audit_exported": "User audit exported",
+    "mass_communication_sent": "Mass communication sent",
 }
 
 
@@ -4906,6 +4928,142 @@ def admin_email_template_reset(key):
         DB.session.commit()
     flash(f"“{EMAIL_TEMPLATES[key]['name']}” is back to the default text.", "success")
     return redirect(url_for("admin_email_template_edit", key=key))
+
+
+# ---------------------------------------------------------------------------
+# Mass communication: one message to a chosen group of suppliers (email + in-portal notification)
+# ---------------------------------------------------------------------------
+
+# Who a mass communication can go to: key -> (label, description). Each supplier has at most one application.
+COMMUNICATION_AUDIENCES = {
+    "approved": ("Approved suppliers", "Suppliers whose application has been approved."),
+    "on_file": ("Kept on file", "Suppliers whose application was accepted and kept on file."),
+    "applied": ("Everyone who has applied", "Every supplier who has submitted an application, whatever its status. "
+                                            "Includes approved and kept on file."),
+}
+COMMUNICATION_PLACEHOLDERS = {
+    "company_name": ("The supplier's company name", "Acme Caskets"),
+    "contact_name": ("The supplier's key contact", "Jane Dube"),
+}
+COMMUNICATION_MAX_BODY = 5000
+# Pause between emails so a large send stays under the mail provider's sending rate (SES allows 14 a second).
+COMMUNICATION_SEND_INTERVAL = 0.1
+
+
+def communication_recipients(audiences):
+    """[(application, user or None)] for the chosen audiences, one per supplier email."""
+    query = SupplierApplication.query.filter(SupplierApplication.status != "draft")
+    if "applied" not in audiences:
+        statuses = [key for key in audiences if key in STATUSES]
+        if not statuses:
+            return []
+        query = query.filter(SupplierApplication.status.in_(statuses))
+    applications = query.order_by(SupplierApplication.created_at.desc()).all()
+    users = users_by_email(applications)
+    recipients = {}
+    for application in applications:
+        email = normalize_email(application.email)
+        if email and email not in recipients:
+            recipients[email] = (application, users.get(email))
+    return list(recipients.values())
+
+
+def deliver_many_in_background(messages):
+    """Send [(to_email, subject, html)] one after another on a single background thread."""
+    def run():
+        for to_email, subject, body in messages:
+            try:
+                _deliver(to_email, subject, body, "html")
+            except Exception as exc:  # noqa: BLE001 — log and carry on with the rest
+                app.logger.error("Failed to send mass communication to %s: %s", to_email, exc)
+            time.sleep(COMMUNICATION_SEND_INTERVAL)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def communication_values(application, user):
+    return {
+        "company_name": (user.company_name if user else "") or application.company_name or "",
+        "contact_name": (user.contact_name if user else "") or application.contact_name or "",
+    }
+
+
+@app.route("/admin/communications", methods=["GET", "POST"])
+@admin_required
+@admin_section("communications")
+def admin_communications():
+    me = get_current_admin()
+    audiences, subject, body = [], "", ""
+
+    if request.method == "POST":
+        audiences = [key for key in request.form.getlist("audience") if key in COMMUNICATION_AUDIENCES]
+        subject = request.form.get("subject", "").strip()
+        body = request.form.get("body", "").strip()
+        test_only = request.form.get("action") == "test"
+        unknown = sorted({name for text_ in (subject, body) for name in PLACEHOLDER_RE.findall(text_)}
+                         - set(COMMUNICATION_PLACEHOLDERS))
+        error = None
+        if not audiences and not test_only:
+            error = "Choose who should receive this message."
+        elif not subject or not body:
+            error = "Please enter both a subject and a message."
+        elif len(subject) > 200:
+            error = "The subject can be at most 200 characters."
+        elif len(body) > COMMUNICATION_MAX_BODY:
+            error = f"The message can be at most {COMMUNICATION_MAX_BODY:,} characters."
+        elif unknown:
+            error = (f"You can't use {', '.join('{' + n + '}' for n in unknown)}. "
+                     "Use only the placeholders listed.")
+
+        if error:
+            flash(error, "error")
+        elif test_only:
+            samples = {name: example for name, (_, example) in COMMUNICATION_PLACEHOLDERS.items()}
+            sent = send_notification_email(me.email, "[Test] " + fill_placeholders(subject, samples),
+                                           fill_placeholders(body, samples), recipient_name=me.name or "Admin")
+            if sent:
+                flash(f"Test email sent to {me.email}. Nothing was sent to suppliers.", "success")
+            else:
+                flash("Email isn't set up on this server, so the test couldn't be sent.", "error")
+        else:
+            recipients = communication_recipients(audiences)
+            if not recipients:
+                flash("No suppliers match the groups you chose, so nothing was sent.", "error")
+            else:
+                action_url = url_for("dashboard", _external=True)
+                emails = []
+                for application, user in recipients:
+                    values = communication_values(application, user)
+                    title, message = fill_placeholders(subject, values), fill_placeholders(body, values)
+                    if user:
+                        DB.session.add(Notification(user_id=user.id, title=title[:150], message=message))
+                    to_email = user.email if user else application.email
+                    html = render_email(title, message, values["contact_name"] or values["company_name"] or "Supplier",
+                                        action_url=action_url, action_label="Open the Supplier Portal")
+                    emails.append((to_email, title, html))
+                DB.session.add(MassCommunication(
+                    admin_id=me.id, sender_name=me.name or "", sender_email=me.email, audiences=",".join(audiences),
+                    subject=subject, body=body, recipient_count=len(recipients),
+                ))
+                audit("mass_communication_sent", f"“{subject}” to {len(recipients)} suppliers")
+                DB.session.commit()
+                if email_configured():
+                    deliver_many_in_background(emails)
+                    flash(f"Message sent to {len(recipients)} suppliers. The emails go out over the next few minutes.",
+                          "success")
+                else:
+                    app.logger.info("Email not configured. Mass communication not emailed: %s", subject)
+                    flash(f"Message posted to {len(recipients)} suppliers' portal notifications. Email isn't set up "
+                          "on this server, so no emails were sent.", "success")
+                return redirect(url_for("admin_communications"))
+
+    counts = {key: len(communication_recipients([key])) for key in COMMUNICATION_AUDIENCES}
+    history = MassCommunication.query.order_by(MassCommunication.created_at.desc()).limit(20).all()
+    return render_template(
+        "admin_communications.html", admin=me, audiences=COMMUNICATION_AUDIENCES, chosen=audiences,
+        counts=counts, subject=subject, body=body, placeholders=COMMUNICATION_PLACEHOLDERS,
+        max_body=COMMUNICATION_MAX_BODY, history=history,
+    )
 
 
 @app.route("/admin/ict/applications/<int:application_id>/delete", methods=["POST"])

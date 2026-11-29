@@ -1,0 +1,168 @@
+{% extends "admin_base.html" %}
+{% import "admin_macros.html" as ad with context %}
+
+{% block title %}Communications{% endblock %}
+{% block page_title %}Communications{% endblock %}
+{% block page_subtitle %}Send one message to a group of suppliers, by email and as a portal notification{% endblock %}
+
+{% block content %}
+    <div class="ig-detail">
+        <div class="ig-detail-main">
+            <section class="ig-card">
+                <div class="ig-card-head"><h2>New message</h2></div>
+                <form method="post" class="ig-form" id="communication-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+                    <label>Send to</label>
+                    <div class="ig-audiences">
+                        {% for key, (label, description) in audiences.items() %}
+                            <label class="ig-audience{% if key in chosen %} is-checked{% endif %}">
+                                <input type="checkbox" name="audience" value="{{ key }}" data-count="{{ counts[key] }}"
+                                       {% if key in chosen %}checked{% endif %}>
+                                <span class="ig-audience-text">
+                                    <strong>{{ label }}</strong>
+                                    <span>{{ description }}</span>
+                                </span>
+                                <span class="ig-audience-count">{{ counts[key] }} supplier{{ '' if counts[key] == 1 else 's' }}</span>
+                            </label>
+                        {% endfor %}
+                    </div>
+                    <p class="ig-hint" id="recipient-total" aria-live="polite"></p>
+
+                    <label for="subject">Subject</label>
+                    <input type="text" id="subject" name="subject" value="{{ subject }}" maxlength="200" required>
+                    <label for="body">Message</label>
+                    <textarea id="body" name="body" rows="10" maxlength="{{ max_body }}" required>{{ body }}</textarea>
+                    <p class="ig-hint">Leave an empty line between paragraphs. The greeting (“Hello …”), a button to the portal and the sign-off are added automatically. Each supplier gets their own email, so suppliers never see each other's addresses.</p>
+
+                    <div class="ig-filter-actions ig-mt">
+                        <button type="submit" name="action" value="send" class="ig-btn ig-btn--primary">{{ ad.icon('mail') }} Send to suppliers</button>
+                        <button type="submit" name="action" value="test" class="ig-btn ig-btn--ghost" formnovalidate>Send a test to me ({{ admin.email }})</button>
+                    </div>
+                </form>
+            </section>
+
+            <section class="ig-card">
+                <div class="ig-card-head"><h2>Sent messages</h2><span class="ig-muted">Latest {{ history|length }}</span></div>
+                {% if history %}
+                    <div class="ig-table-wrap">
+                        <table class="ig-table">
+                            <thead><tr><th>Sent</th><th>Subject</th><th>To</th><th>Suppliers</th><th>By</th></tr></thead>
+                            <tbody>
+                                {% for item in history %}
+                                    <tr>
+                                        <td class="ig-nowrap">{{ item.created_at.strftime('%d %b %Y, %H:%M') if item.created_at else '' }}</td>
+                                        <td>
+                                            <details>
+                                                <summary>{{ item.subject }}</summary>
+                                                <div class="ig-prewrap ig-mt">{{ item.body }}</div>
+                                            </details>
+                                        </td>
+                                        <td>{{ item.audience_labels|join(', ') }}</td>
+                                        <td>{{ item.recipient_count }}</td>
+                                        <td>{{ item.sender_name or item.sender_email }}</td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                {% else %}
+                    <p class="ig-hint">No messages sent yet.</p>
+                {% endif %}
+            </section>
+        </div>
+
+        <aside class="ig-detail-side">
+            <section class="ig-card">
+                <div class="ig-card-head"><h2>Placeholders</h2></div>
+                <p class="ig-hint">Type these exactly, including the curly brackets. Each supplier sees their own details.</p>
+                <dl class="ig-fields ig-fields--1 ig-mt">
+                    {% for name, (description, example) in placeholders.items() %}
+                        <div class="ig-field"><dt class="ig-mono">{{ '{' ~ name ~ '}' }}</dt><dd>{{ description }}<span class="ig-cell-sub">e.g. {{ example }}</span></dd></div>
+                    {% endfor %}
+                </dl>
+            </section>
+        </aside>
+    </div>
+{% endblock %}
+
+{% block scripts %}
+<dialog class="ig-dialog ig-send-dialog" id="sendDialog" aria-labelledby="sendDialogTitle">
+    <div class="ig-send-dialog-icon">{{ ad.icon('mail') }}</div>
+    <h2 id="sendDialogTitle">Send this message?</h2>
+    <p class="ig-hint">It goes to <strong data-send-count></strong> by email and as a portal notification. Once sent, it can't be undone.</p>
+    <dl class="ig-send-summary">
+        <div><dt>To</dt><dd data-send-groups></dd></div>
+        <div><dt>Subject</dt><dd data-send-subject></dd></div>
+    </dl>
+    <div class="ig-dialog-actions">
+        <button type="button" class="ig-btn ig-btn--ghost" data-send-cancel>Cancel</button>
+        <button type="button" class="ig-btn ig-btn--primary" data-send-confirm>{{ ad.icon('mail') }} <span data-send-label>Send</span></button>
+    </div>
+</dialog>
+<script>
+(function () {
+    var form = document.getElementById('communication-form');
+    var boxes = form.querySelectorAll('input[name="audience"]');
+    var total = document.getElementById('recipient-total');
+    var dialog = document.getElementById('sendDialog');
+    var sendButton = form.querySelector('button[value="send"]');
+    var confirmed = false;
+
+    function plural(n) { return n + ' supplier' + (n === 1 ? '' : 's'); }
+
+    // Everyone who has applied already includes approved and kept-on-file suppliers, and those two don't overlap.
+    function recipientCount() {
+        var everyone = form.querySelector('input[value="applied"]');
+        if (everyone && everyone.checked) return Number(everyone.dataset.count);
+        var sum = 0;
+        boxes.forEach(function (box) { if (box.checked) sum += Number(box.dataset.count); });
+        return sum;
+    }
+
+    function update() {
+        boxes.forEach(function (box) { box.closest('.ig-audience').classList.toggle('is-checked', box.checked); });
+        var n = recipientCount();
+        var picked = Array.prototype.some.call(boxes, function (box) { return box.checked; });
+        total.textContent = picked ? 'This message will go to ' + plural(n) + '.' : 'Choose at least one group.';
+        total.classList.remove('ig-error-text');
+    }
+
+    boxes.forEach(function (box) { box.addEventListener('change', update); });
+    update();
+
+    form.addEventListener('submit', function (event) {
+        var button = event.submitter;
+        if (confirmed || (button && button.value === 'test')) return;
+        event.preventDefault();
+        var n = recipientCount();
+        if (n === 0) {
+            total.textContent = 'Choose a group with at least one supplier.';
+            total.classList.add('ig-error-text');
+            boxes[0].focus();
+            return;
+        }
+        if (!dialog.showModal) {  // very old browsers: fall back to the built-in prompt
+            if (confirm('Send this message to ' + plural(n) + '?')) { confirmed = true; form.requestSubmit(sendButton); }
+            return;
+        }
+        var groups = Array.prototype.filter.call(boxes, function (box) { return box.checked; })
+            .map(function (box) { return box.closest('.ig-audience').querySelector('strong').textContent; });
+        dialog.querySelector('[data-send-count]').textContent = plural(n);
+        dialog.querySelector('[data-send-groups]').textContent = groups.join(', ');
+        dialog.querySelector('[data-send-subject]').textContent = form.subject.value;
+        dialog.querySelector('[data-send-label]').textContent = 'Send to ' + plural(n);
+        dialog.showModal();
+        dialog.querySelector('[data-send-cancel]').focus();
+    });
+
+    dialog.querySelector('[data-send-cancel]').addEventListener('click', function () { dialog.close(); });
+    dialog.querySelector('[data-send-confirm]').addEventListener('click', function () {
+        this.disabled = true;  // no double sends
+        confirmed = true;
+        dialog.close();
+        form.requestSubmit(sendButton);
+    });
+})();
+</script>
+{% endblock %}

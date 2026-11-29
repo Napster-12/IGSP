@@ -58,5 +58,6 @@
         // A page restored by the Back button is re-checked by the server, which sends it here or to sign-in.
         window.addEventListener('pageshow', function (event) { if (event.persisted) { window.location.reload(); } });
     </script>
+    <script src="{{ static_url('js/enhance.js') }}"></script>
 </body>
 </html>

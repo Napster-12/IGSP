@@ -93,4 +93,66 @@
                 });
         });
     }
+
+    // Header sun/moon button: flip light/dark straight away (with a soft cross-fade) and save it in the background.
+    var toggleForm = document.querySelector('[data-theme-toggle]');
+    if (toggleForm) {
+        var toggleButton = toggleForm.querySelector('button');
+        var themeInput = toggleForm.querySelector('input[name="theme"]');
+        var root = document.documentElement;
+        var fadeTimer = null;
+
+        var applyTheme = function (theme) {
+            var next = theme === 'dark' ? 'light' : 'dark';
+            root.classList.add('ig-theme-fading');
+            clearTimeout(fadeTimer);
+            fadeTimer = setTimeout(function () { root.classList.remove('ig-theme-fading'); }, 400);
+            root.setAttribute('data-theme', theme);
+            themeInput.value = next;
+            toggleButton.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+            toggleButton.setAttribute('aria-label', 'Switch to ' + next + ' mode');
+            toggleButton.title = 'Switch to ' + next + ' mode';
+            // Keep Settings > Appearance in step when the button is used on that page.
+            var radio = document.querySelector('[data-theme-form] input[name="theme"][value="' + theme + '"]');
+            if (radio) {
+                radio.checked = true;
+                document.querySelectorAll('.ig-theme-option').forEach(function (opt) {
+                    opt.classList.toggle('is-checked', !!opt.querySelector('input:checked'));
+                });
+            }
+        };
+
+        toggleForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var previous = root.getAttribute('data-theme') || 'light';
+            var theme = themeInput.value;
+            applyTheme(theme);
+            toggleButton.classList.remove('is-spinning');
+            void toggleButton.offsetWidth;  // restart the icon animation on quick repeat clicks
+            toggleButton.classList.add('is-spinning');
+            var data = new FormData(toggleForm);
+            data.set('theme', theme);
+            fetch(toggleForm.action, { method: 'POST', body: data, credentials: 'same-origin',
+                                       headers: { 'Accept': 'application/json' } })
+                .then(function (r) { return r.json().then(function (d) { if (!r.ok || !d.ok) { throw d; } }); })
+                .catch(function () {
+                    // Not saved: put it back so the page doesn't pretend otherwise.
+                    applyTheme(previous);
+                    toggleButton.title = "Couldn't save your choice. Please refresh and try again.";
+                });
+        });
+
+        // Changed from Settings > Appearance instead: update the button to match.
+        if (window.MutationObserver) {
+            new MutationObserver(function () {
+                var theme = root.getAttribute('data-theme') || 'light';
+                var next = theme === 'dark' ? 'light' : 'dark';
+                if (themeInput.value === next) { return; }
+                themeInput.value = next;
+                toggleButton.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+                toggleButton.setAttribute('aria-label', 'Switch to ' + next + ' mode');
+                toggleButton.title = 'Switch to ' + next + ' mode';
+            }).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+        }
+    }
 })();

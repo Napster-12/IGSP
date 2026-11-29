@@ -6,6 +6,7 @@
     ('suppliers', 'admin_suppliers', 'Suppliers', 'suppliers', ['admin_suppliers']),
     ('catalogue', 'admin_catalogue', 'Catalogue', 'box', ['admin_catalogue']),
     ('reports', 'admin_reports', 'Reports', 'reports', ['admin_reports', 'admin_report']),
+    ('communications', 'admin_communications', 'Communications', 'mail', ['admin_communications']),
     ('ict', 'admin_user_audit', 'User audit', 'shield', ['admin_user_audit']),
     ('ict', 'admin_email_templates', 'Email templates', 'mail', ['admin_email_templates', 'admin_email_template_edit']),
 ] %}
@@ -76,6 +77,7 @@
                 </div>
                 <div class="ig-page-tools">
                     <div class="ig-page-actions">{% block page_actions %}{% endblock %}</div>
+                    {{ ad.theme_toggle(url_for('update_admin_theme')) }}
                     {{ ad.notification_bell(url_for('admin_notifications'), unread_notifications, request.endpoint == 'admin_notifications') }}
                 </div>
             </header>
@@ -95,5 +97,6 @@
     {% with chat_url=url_for('admin_chat') %}{% include "_chatbot.html" %}{% endwith %}
     {% with logout_url=url_for('admin_logout', idle=1) %}{% include "_idle.html" %}{% endwith %}
     {% with logout_url=url_for('admin_logout') %}{% include "_logout_confirm.html" %}{% endwith %}
+    <script src="{{ static_url('js/enhance.js') }}"></script>
 </body>
 </html>

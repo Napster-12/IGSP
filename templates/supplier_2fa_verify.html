@@ -30,7 +30,7 @@
                 {% endif %}
             {% endwith %}
 
-            <form class="igsp-form auth-form" method="post" action="{{ url_for('supplier_verify_2fa') }}">
+            <form class="igsp-form auth-form" method="post" action="{{ url_for('supplier_verify_2fa') }}" data-signin data-signin-title="Verifying" data-signin-hint="Checking your code.">
                 <label for="totp_code">Verification Code</label>
                 <input id="totp_code" name="totp_code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" required autofocus>
 
@@ -49,5 +49,7 @@
             this.value = this.value.replace(/[^0-9]/g, '').slice(0, 6);
         });
     </script>
+    {% include "_signin_progress.html" %}
+    <script src="{{ static_url('js/enhance.js') }}"></script>
 </body>
 </html>

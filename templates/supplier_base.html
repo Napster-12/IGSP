@@ -80,6 +80,7 @@
                 <div class="ig-page-tools">
                     <div class="ig-page-actions">{% block page_actions %}{% endblock %}</div>
                     {% include "_social.html" %}
+                    {{ ad.theme_toggle(url_for('update_supplier_theme')) }}
                     {{ ad.notification_bell(url_for('notifications'), unread_notifications, request.endpoint == 'notifications') }}
                 </div>
             </header>
@@ -102,5 +103,6 @@
     {% with chat_url=url_for('supplier_chat') %}{% include "_chatbot.html" %}{% endwith %}
     {% with logout_url=url_for('logout', idle=1) %}{% include "_idle.html" %}{% endwith %}
     {% with logout_url=url_for('logout') %}{% include "_logout_confirm.html" %}{% endwith %}
+    <script src="{{ static_url('js/enhance.js') }}"></script>
 </body>
 </html>

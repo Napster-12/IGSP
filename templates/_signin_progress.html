@@ -1,0 +1,61 @@
+{#- The "Signing in" ring, the counterpart of the "Signing off" ring in _logout_confirm.html.
+    Shown when a form or link marked data-signin is used (a sign-in form, a code check, a Microsoft sign-in button).
+    It doesn't stop anything: the form still goes to the server, the ring just shows while it does. -#}
+<dialog class="ig-dialog ig-logout-dialog ig-signin-dialog" id="signinDialog" aria-labelledby="signinDialogTitle">
+    <div class="ig-signoff" role="status" aria-live="polite">
+        <div class="ig-signoff-ring" aria-hidden="true">
+            <svg viewBox="0 0 120 120">
+                <circle class="ig-signoff-track" cx="60" cy="60" r="52"/>
+                <circle class="ig-signoff-arc" cx="60" cy="60" r="52"/>
+            </svg>
+            <svg class="ig-signoff-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
+        </div>
+        <h2 class="ig-signoff-title" id="signinDialogTitle"><span data-signin-title>Signing in</span><span class="ig-signoff-dots"><span>.</span><span>.</span><span>.</span></span></h2>
+        <p class="ig-hint" data-signin-hint>Checking your details.</p>
+    </div>
+</dialog>
+<script>
+    (function () {
+        var dialog = document.getElementById('signinDialog');
+        if (!dialog || !dialog.showModal) return;
+        // A short pause so the ring is seen even when the server answers instantly; the request then goes as normal.
+        var SHOW_MS = 900;
+        var going = false;
+
+        function show(el) {
+            if (el.dataset.signinTitle) { dialog.querySelector('[data-signin-title]').textContent = el.dataset.signinTitle; }
+            if (el.dataset.signinHint) { dialog.querySelector('[data-signin-hint]').textContent = el.dataset.signinHint; }
+            dialog.style.setProperty('--signoff-ms', '2600ms');
+            dialog.showModal();
+            dialog.classList.add('is-signing-off');
+            going = true;
+        }
+
+        document.querySelectorAll('form[data-signin]').forEach(function (form) {
+            form.addEventListener('submit', function (e) {
+                if (e.defaultPrevented || going) { if (going) { e.preventDefault(); } return; }
+                e.preventDefault();
+                show(form);
+                setTimeout(function () { HTMLFormElement.prototype.submit.call(form); }, SHOW_MS);
+            });
+        });
+        document.querySelectorAll('a[data-signin]').forEach(function (link) {
+            link.addEventListener('click', function (e) {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || going) { return; }
+                e.preventDefault();
+                show(link);
+                setTimeout(function () { window.location.href = link.href; }, SHOW_MS);
+            });
+        });
+        // Escape can't stop a sign-in that's already on its way, so don't pretend it can.
+        dialog.addEventListener('cancel', function (e) { e.preventDefault(); });
+        // Back button after signing in: start clean.
+        window.addEventListener('pageshow', function (e) {
+            if (!e.persisted) { return; }
+            going = false;
+            dialog.classList.remove('is-signing-off');
+            if (dialog.open) { dialog.close(); }
+        });
+    })();
+</script>
