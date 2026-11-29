@@ -709,7 +709,8 @@ ROLE_SECTIONS = {
     "super": {"dashboard", "applications", "suppliers", "catalogue", "reports", "communications"},
     "applications": {"applications", "suppliers"},
     "reports": {"reports", "communications"},
-    # Everything except the dashboard, plus the ICT tools (user audit, email templates, deleting records).
+    # Everything except the dashboard, plus the ICT tools (email templates, deleting records). The User audit
+    # trail is gated by the separate super-user designation (super_user_required), not by this section.
     "ict": {"applications", "suppliers", "catalogue", "reports", "ict"},
 }
 # Colour schemes a signed-in supplier or admin can pick in Settings.
@@ -718,6 +719,10 @@ THEMES = {"light": "Light", "dark": "Dark"}
 FULL_ACCESS_ROLES = {"super", "ict"}
 # Only a Procurement Team Lead gives the final approval (and enters the vendor code); officers recommend.
 FINAL_APPROVER_ROLES = {"super"}
+# Admins (by email) made super users on first run, only while no super user exists yet, so the portal always
+# starts with someone who can open the audit trail and grant access to others. After that, super users manage
+# the list themselves from Settings (see update_super_users); removing yourself here won't re-add you on restart.
+INITIAL_SUPER_USERS = {"codnell.chabalala@icebolethu.co.za"}
 # Roles that receive application notifications (ICT can open applications but isn't part of the review workflow).
 NOTIFIED_ROLES = ["super", "applications"]
 # The Cognito group that grants each role, highest first: someone in more than one group gets the first match.
@@ -743,7 +748,7 @@ SECTION_HOMES = [
     ("catalogue", "admin_catalogue"),
     ("reports", "admin_reports"),
     ("communications", "admin_communications"),
-    ("ict", "admin_user_audit"),
+    ("ict", "admin_email_templates"),
 ]
 
 
@@ -755,6 +760,9 @@ class Admin(DB.Model):
     password_hash = DB.Column(DB.String(256), nullable=False)
     name = DB.Column(DB.String(100), nullable=False, default="")
     role = DB.Column(DB.String(20), nullable=False, default="super")
+    # Super users can open the User audit trail and grant/revoke super-user access to other admins. This is a
+    # separate designation from `role` (see INITIAL_SUPER_USERS, super_user_required and the admin Settings page).
+    is_super_user = DB.Column(DB.Boolean, nullable=False, default=False)
     # Matches the session of the one browser signed in to this account (see start_session).
     session_token = DB.Column(DB.String(64), nullable=True)
     # Colour scheme picked in Settings: "light" or "dark" (see THEMES).
@@ -1177,6 +1185,18 @@ def super_admin_required(view_func):
     return wrapper
 
 
+def super_user_required(view_func):
+    """Limit a view to super users (the audit trail and super-user management). Stack under @admin_required."""
+    @wraps(view_func)
+    def wrapper(*args, **kwargs):
+        admin = get_current_admin()
+        if not admin.is_super_user:
+            flash("Only a super user can open the audit trail.", "error")
+            return redirect(url_for(admin.home_endpoint))
+        return view_func(*args, **kwargs)
+    return wrapper
+
+
 def safe_next_url(target, fallback):
     """Only follow redirects that stay on this site."""
     if target:
@@ -1424,6 +1444,8 @@ AUDIT_ACTIONS = {
     "report_exported": "Report exported",
     "audit_exported": "User audit exported",
     "mass_communication_sent": "Mass communication sent",
+    "super_user_granted": "Super user access granted",
+    "super_user_revoked": "Super user access revoked",
 }
 
 
@@ -3041,10 +3063,45 @@ def admin_login_cognito_callback():
     return redirect(url_for(admin.home_endpoint))
 
 
+def sorted_admins():
+    """All admins, super users first, then by role and name — for the super-user management list."""
+    role_order = list(ADMIN_ROLES)
+    return sorted(Admin.query.all(), key=lambda a: (not a.is_super_user,
+                                                    role_order.index(a.role) if a.role in role_order else 99,
+                                                    (a.name or a.email).lower()))
+
+
 @app.route("/admin/settings")
 @admin_required
 def admin_settings():
-    return render_template("admin_settings.html", admin=get_current_admin())
+    me = get_current_admin()
+    manage_admins = sorted_admins() if me.is_super_user else None
+    return render_template("admin_settings.html", admin=me, manage_admins=manage_admins)
+
+
+@app.route("/admin/settings/super-users", methods=["POST"])
+@admin_required
+def update_super_users():
+    me = get_current_admin()
+    if not me.is_super_user:
+        abort(403)
+    target = DB.session.get(Admin, request.form.get("admin_id", type=int))
+    if not target:
+        flash("That admin account no longer exists.", "error")
+        return redirect(url_for("admin_settings"))
+    grant = request.form.get("action") == "grant"
+    if grant == target.is_super_user:
+        return redirect(url_for("admin_settings"))  # already in the requested state
+    if not grant and Admin.query.filter_by(is_super_user=True).count() <= 1:
+        flash("There must always be at least one super user. Make another admin a super user before removing this one.",
+              "error")
+        return redirect(url_for("admin_settings"))
+    target.is_super_user = grant
+    audit("super_user_granted" if grant else "super_user_revoked", f"{target.name or target.email} ({target.role_label})")
+    DB.session.commit()
+    who = target.name or target.email
+    flash(f"{who} is {'now a super user' if grant else 'no longer a super user'}.", "success")
+    return redirect(url_for("admin_settings"))
 
 
 @app.route("/admin/settings/theme", methods=["POST"])
@@ -4812,7 +4869,7 @@ def admin_activity_rows(filters, limit, offset=0):
 
 @app.route("/admin/ict/audit")
 @admin_required
-@admin_section("ict")
+@super_user_required
 def admin_user_audit():
     view = "accounts" if request.args.get("view") == "accounts" else "activity"
     filters = audit_filters(request.args)
@@ -4842,7 +4899,7 @@ def admin_user_audit():
 
 @app.route("/admin/ict/audit/export")
 @admin_required
-@admin_section("ict")
+@super_user_required
 def admin_user_audit_export():
     filters = audit_filters(request.args)
     rows, _ = admin_activity_rows(filters, 50000)
@@ -5466,7 +5523,8 @@ def migrate_mysql_schema():
         DB.session.execute(text("ALTER TABLE users MODIFY COLUMN name VARCHAR(100) NOT NULL DEFAULT ''"))
 
     _add_missing_columns("admins", {"role": "VARCHAR(20) NOT NULL DEFAULT 'super'", "session_token": "VARCHAR(64) NULL",
-                                    "theme": "VARCHAR(10) NOT NULL DEFAULT 'light'"})
+                                    "theme": "VARCHAR(10) NOT NULL DEFAULT 'light'",
+                                    "is_super_user": "BOOLEAN NOT NULL DEFAULT FALSE"})
 
     _add_missing_columns("supplier_applications", {
         "assigned_admin_id": "INT NULL",
@@ -5533,6 +5591,22 @@ def migrate_renamed_documents():
         app.logger.info("Renamed %s uploaded document(s) to their current document names.", changed)
 
 
+def ensure_initial_super_users():
+    """Give the INITIAL_SUPER_USERS the super-user designation, but only when none exists yet, so the portal
+    always starts with someone who can open the audit trail. Safe to re-run; never overrides later changes."""
+    if Admin.query.filter_by(is_super_user=True).count():
+        return
+    promoted = []
+    for email in INITIAL_SUPER_USERS:
+        admin = find_admin_by_email(email)
+        if admin and not admin.is_super_user:
+            admin.is_super_user = True
+            promoted.append(admin.email)
+    if promoted:
+        DB.session.commit()
+        app.logger.info("Granted super-user access to: %s", ", ".join(promoted))
+
+
 def init_database():
     with app.app_context():
         try:
@@ -5541,6 +5615,7 @@ def init_database():
                 migrate_mysql_schema()
             migrate_legacy_categories()
             migrate_renamed_documents()
+            ensure_initial_super_users()
         except Exception as exc:  # noqa: BLE001 — let the app boot so /health still answers
             DB.session.rollback()
             app.logger.warning("Database initialization skipped: %s", exc)
@@ -6500,7 +6575,8 @@ def init_db_command():
 @click.option("--role", type=click.Choice(list(ADMIN_ROLES)), default=None,
               help="super (Procurement Team Lead): everything; applications (Procurement Officer): applications and suppliers; "
                    "reports (Procurement Manager): reports only; ict (ICT Admin): everything except the dashboard, "
-                   "plus user audit, email templates and deletions. "
+                   "plus email templates and deletions. The User audit trail is a separate super-user designation "
+                   "(see set-super-user), not a role. "
                    "New admins default to super; existing admins keep their role unless this is given.")
 @click.password_option()
 def create_admin_command(email, name, role, password):
@@ -6533,6 +6609,21 @@ def set_admin_role_command(email, role):
     admin.role = role
     DB.session.commit()
     click.echo(f"{admin.email} is now a {admin.role_label}.")
+
+
+@app.cli.command("set-super-user")
+@click.argument("email")
+@click.option("--remove", is_flag=True, help="Remove super-user access instead of granting it.")
+def set_super_user_command(email, remove):
+    """Grant or remove the super-user designation (audit trail access) for an admin. Recovery for a lockout."""
+    admin = find_admin_by_email(email)
+    if not admin:
+        raise click.ClickException(f"No admin with email {email}.")
+    if remove and Admin.query.filter_by(is_super_user=True).count() <= 1 and admin.is_super_user:
+        raise click.ClickException("That is the only super user. Grant another first so the audit trail stays reachable.")
+    admin.is_super_user = not remove
+    DB.session.commit()
+    click.echo(f"{admin.email} is {'no longer a super user' if remove else 'now a super user'}.")
 
 
 @app.cli.command("release-application")
